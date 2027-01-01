@@ -5,7 +5,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <unistd.h>
+
+#include <android-base/file.h>
 #include <android-base/logging.h>
+#include <android-base/parseint.h>
+#include <android-base/strings.h>
 #include <android/binder_interface_utils.h>
 #include <health-impl/Health.h>
 #include <health/utils.h>
@@ -20,6 +25,7 @@
 
 using aidl::android::hardware::health::HalHealthLoop;
 using aidl::android::hardware::health::Health;
+using aidl::android::hardware::health::HealthInfo;
 
 #if !CHARGER_FORCE_NO_UI
 using aidl::android::hardware::health::charger::ChargerCallback;
@@ -28,6 +34,25 @@ using aidl::android::hardware::health::charger::ChargerModeMain;
 
 static constexpr const char* gInstanceName = "default";
 static constexpr std::string_view gChargerArg{"--charger"};
+static constexpr const char* kOplusCycleCountPath = "/sys/class/oplus_chg/battery/battery_cc";
+
+class MtkHealth : public Health {
+  public:
+    using Health::Health;
+
+  protected:
+    void UpdateHealthInfo(HealthInfo* health_info) override {
+        if (health_info->batteryCycleCount > 0) {
+            return;
+        }
+        std::string buf;
+        int32_t cycle_count = 0;
+        if (android::base::ReadFileToString(kOplusCycleCountPath, &buf, true) &&
+            android::base::ParseInt(android::base::Trim(buf), &cycle_count, 0)) {
+            health_info->batteryCycleCount = cycle_count;
+        }
+    }
+};
 
 #if !CHARGER_FORCE_NO_UI
 namespace aidl::android::hardware::health {
@@ -47,7 +72,10 @@ int main(int argc, char** argv) {
     // make a default health service
     auto config = std::make_unique<healthd_config>();
     ::android::hardware::health::InitHealthdConfig(config.get());
-    auto binder = ndk::SharedRefBase::make<Health>(gInstanceName, std::move(config));
+    if (access(kOplusCycleCountPath, R_OK) == 0) {
+        config->batteryCycleCountPath = kOplusCycleCountPath;
+    }
+    auto binder = ndk::SharedRefBase::make<MtkHealth>(gInstanceName, std::move(config));
 
     if (argc >= 2 && argv[1] == gChargerArg) {
 #if !CHARGER_FORCE_NO_UI
